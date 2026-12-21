@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Анализ логов Car Scanner — VW Tiguan 1.4 TSI</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: #121417;
+            color: #e4e6eb;
+            margin: 0;
+            padding: 20px;
+        }
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+        h1 {
+            font-size: 20px;
+            margin: 0 0 15px 0;
+            color: #fff;
+        }
+        #drop-zone {
+            border: 2px dashed #4a5568;
+            border-radius: 12px;
+            padding: 28px;
+            text-align: center;
+            background: #1a1d24;
+            cursor: pointer;
+            transition: all 0.2s;
+            margin-bottom: 20px;
+        }
+        #drop-zone.hover {
+            border-color: #3b82f6;
+            background: #1e293b;
+        }
+        #file-input {
+            display: none;
+        }
+        .stats {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: 12px;
+            margin-bottom: 16px;
+        }
+        .stat-card {
+            background: #1a1d24;
+            padding: 14px;
+            border-radius: 8px;
+            border: 1px solid #2d3748;
+        }
+        .stat-title {
+            font-size: 12px;
+            color: #9ca3af;
+            margin-bottom: 4px;
+        }
+        .stat-value {
+            font-size: 18px;
+            font-weight: 700;
+            color: #fff;
+            word-break: break-word;
+        }
+        .controls {
+            display: flex;
+            gap: 12px;
+            margin-bottom: 14px;
+            flex-wrap: wrap;
+            align-items: center;
+        }
+        .legend-toggles {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            margin-bottom: 12px;
+        }
+        .toggle-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            background: #1a1d24;
+            border: 1px solid #374151;
+            color: #e4e6eb;
+            padding: 6px 12px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 13px;
+            user-select: none;
+        }
+        .toggle-btn.off {
+            opacity: 0.4;
+        }
+        .dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            display: inline-block;
+        }
+        button.action-btn {
+            background: #2563eb;
+            color: white;
+            border: none;
+            padding: 8px 14px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 13px;
+        }
+        button.action-btn:hover {
+            background: #1d4ed8;
+        }
+        .chart-wrapper {
+            background: #1a1d24;
+            padding: 12px;
+            border-radius: 12px;
+            border: 1px solid #2d3748;
+            position: relative;
+        }
+        canvas {
+            width: 100%;
+            height: 540px;
+            display: block;
+            cursor: crosshair;
+        }
+        #tooltip {
+            position: absolute;
+            pointer-events: none;
+            background: rgba(17, 24, 39, 0.95);
+            border: 1px solid #4b5563;
+            border-radius: 8px;
+            padding: 10px 12px;
+            font-size: 12px;
+            line-height: 1.5;
+            color: #f3f4f6;
+            display: none;
+            z-index: 10;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+        }
+        .hint {
+            font-size: 12px;
+            color: #9ca3af;
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>Просмотрщик логов Car Scanner (Откаты УОЗ, Обороты, Нагрузка)</h1>
+
+    <div id="drop-zone" onclick="document.getElementById('file-input').click()">
+        <strong>Перетащите CSV-файл сюда</strong> или нажмите для выбора файла
+        <div style="font-size: 12px; color: #9ca3af; margin-top: 6px;">Работает полностью автономно без интернета. Поддерживает экспорт Car Scanner (разделитель ;)</div>
+        <input type="file" id="file-input" accept=".csv,.txt">
+    </div>
+
+    <div id="dashboard" style="display: none;">
+        <div class="stats" id="stats-container"></div>
+        <div class="controls">
+            <button class="action-btn" onclick="resetView()">Сбросить масштаб</button>
+            <span class="hint">Колёсико мыши — приблизить/отдалить по времени. Зажмите левую кнопку и тяните — сдвинуть график.</span>
+        </div>
+        <div class="legend-toggles" id="legend-toggles"></div>
+        <div class="chart-wrapper" id="chart-wrapper">
+            <canvas id="logChart"></canvas>
+            <div id="tooltip"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+const SERIES_CONFIG = [
+    { key: 'knock1', label: 'Откат УОЗ #1 (°)', color: '#ef4444', group: 'knock', visible: true, match: p => p.includes('Детонационная коррекция УОЗ #1') },
+    { key: 'knock2', label: 'Откат УОЗ #2 (°)', color: '#f97316', group: 'knock', visible: true, match: p => p.includes('Детонационная коррекция УОЗ #2') },
+    { key: 'knock3', label: 'Откат УОЗ #3 (°)', color: '#eab308', group: 'knock', visible: true, match: p => p.includes('Детонационная коррекция УОЗ #3') },
+    { key: 'knock4', label: 'Откат УОЗ #4 (°)', color: '#ec4899', group: 'knock', visible: true, match: p => p.includes('Детонационная коррекция УОЗ #4') },
+    { key: 'rpm',    label: 'Обороты (об/мин)', color: '#3b82f6', group: 'rpm',   visible: true, match: p => p === 'Обороты двигателя' },
+    { key: 'load',   label: 'Нагрузка (%)',     color: '#10b981', group: 'load',  visible: true, match: p => p === 'Абсолютное значение нагрузки на двигатель' },
+    { key: 'temp',   label: 'Темп. впуска (°C)',color: '#a855f7', group: 'load',  visible: false, match: p => p === 'Температура всасываемого воздуха' }
+];
+
+let parsedData = {};
+let tMin = 0, tMax = 100;
+let viewStart = 0, viewEnd = 100;
+let isDragging = false, dragStartX = 0, dragStartViewStart = 0, dragStartViewEnd = 0;
+
+const dropZone = document.getElementById('drop-zone');
+const fileInput = document.getElementById('file-input');
+const canvas = document.getElementById('logChart');
+const ctx = canvas.getContext('2d');
+const tooltip = document.getElementById('tooltip');
+
+dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('hover'); });
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('hover'));
+dropZone.addEventListener('drop', e => {
+    e.preventDefault();
+    dropZone.classList.remove('hover');
+    if (e.dataTransfer.files.length) readFile(e.dataTransfer.files[0]);
+});
+fileInput.addEventListener('change', e => {
+    if (e.target.files.length) readFile(e.target.files[0]);
+});
+
+function readFile(file) {
+    const reader = new FileReader();
+    reader.onload = e => processCSV(e.target.result, file.name);
+    reader.readAsText(file, 'UTF-8');
+}
+
+function processCSV(text, fileName) {
+    const lines = text.split(/\r?\n/);
+    parsedData = {};
+    SERIES_CONFIG.forEach(s => parsedData[s.key] = []);
+
+    let baseSec = null;
+    let lastSec = 0;
+    let minKnock = 0, maxRpm = 0, maxLoad = 0, maxTemp = -999;
+
+    for (let i = 1; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (!line) continue;
+        const parts = line.split(';').map(x => x.replace(/^"|"$/g, '').trim());
+        if (parts.length < 3) continue;
+
+        const sec = parseFloat(parts[0].replace(',', '.'));
+        const pid = parts[1];
+        const val = parseFloat(parts[2].replace(',', '.'));
+        if (isNaN(sec) || isNaN(val)) continue;
+
+        if (baseSec === null) baseSec = sec;
+        const t = +(sec - baseSec).toFixed(2);
+        if (t > lastSec) lastSec = t;
+
+        for (const s of SERIES_CONFIG) {
+            if (s.match(pid)) {
+                parsedData[s.key].push({ t, v: val });
+                if (s.group === 'knock' && val < minKnock) minKnock = val;
+                if (s.key === 'rpm' && val > maxRpm) maxRpm = val;
+                if (s.key === 'load' && val > maxLoad) maxLoad = val;
+                if (s.key === 'temp' && val > maxTemp) maxTemp = val;
+                break;
+            }
+        }
+    }
+
+    tMin = 0;
+    tMax = lastSec > 0 ? lastSec : 10;
+    viewStart = tMin;
+    viewEnd = tMax;
+
+    document.getElementById('dashboard').style.display = 'block';
+    document.getElementById('stats-container').innerHTML = `
+        <div class="stat-card"><div class="stat-title">Файл</div><div class="stat-value" style="font-size:14px">${fileName}</div></div>
+        <div class="stat-card"><div class="stat-title">Макс. откат УОЗ</div><div class="stat-value" style="color:${minKnock < -4.5 ? '#ef4444' : '#10b981'}">${minKnock}°</div></div>
+        <div class="stat-card"><div class="stat-title">Макс. обороты</div><div class="stat-value">${maxRpm} об/мин</div></div>
+        <div class="stat-card"><div class="stat-title">Макс. нагрузка / Впуск</div><div class="stat-value">${maxLoad.toFixed(0)}% / ${maxTemp > -999 ? maxTemp + '°C' : '—'}</div></div>
+    `;
+
+    renderToggles();
+    resizeCanvas();
+}
+
+function renderToggles() {
+    const container = document.getElementById('legend-toggles');
+    container.innerHTML = '';
+    SERIES_CONFIG.forEach(s => {
+        if (!parsedData[s.key] || parsedData[s.key].length === 0) return;
+        const btn = document.createElement('div');
+        btn.className = 'toggle-btn' + (s.visible ? '' : ' off');
+        btn.innerHTML = `<span class="dot" style="background:${s.color}"></span>${s.label}`;
+        btn.onclick = () => {
+            s.visible = !s.visible;
+            btn.classList.toggle('off', !s.visible);
+            drawChart();
+        };
+        container.appendChild(btn);
+    });
+}
+
+function resetView() {
+    viewStart = tMin;
+    viewEnd = tMax;
+    drawChart();
+}
+
+function resizeCanvas() {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = rect.width * dpr;
+    canvas.height = 540 * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawChart();
+}
+
+window.addEventListener('resize', () => {
+    if (document.getElementById('dashboard').style.display !== 'none') resizeCanvas();
+});
+
+function drawChart() {
+    const w = canvas.getBoundingClientRect().width;
+    const h = 540;
+    const pad = { top: 20, right: 115, bottom: 38, left: 55 };
+    const plotW = w - pad.left - pad.right;
+    const plotH = h - pad.top - pad.bottom;
+
+    ctx.clearRect(0, 0, w, h);
+
+    // Grid & Left Axis (Knock: -9 to +1)
+    const knockMin = -9, knockMax = 1;
+    ctx.strokeStyle = '#2d3748';
+    ctx.lineWidth = 1;
+    ctx.font = '11px sans-serif';
+    ctx.fillStyle = '#f97316';
+    ctx.textAlign = 'right';
+
+    for (let kv = knockMin; kv <= knockMax; kv += 1) {
+        const y = pad.top + plotH - ((kv - knockMin) / (knockMax - knockMin)) * plotH;
+        ctx.beginPath();
+        ctx.moveTo(pad.left, y);
+        ctx.lineTo(pad.left + plotW, y);
+        ctx.stroke();
+        ctx.fillText(kv + '°', pad.left - 8, y + 4);
+    }
+
+    // Right Axis 1: RPM (0 to 4000 or maxRpm)
+    let dynMaxRpm = 3500;
+    if (parsedData.rpm) {
+        for (const p of parsedData.rpm) if (p.v > dynMaxRpm) dynMaxRpm = Math.ceil(p.v / 500) * 500;
+    }
+    ctx.fillStyle = '#3b82f6';
+    ctx.textAlign = 'left';
+    for (let i = 0; i <= 5; i++) {
+        const rv = (dynMaxRpm / 5) * i;
+        const y = pad.top + plotH - (i / 5) * plotH;
+        ctx.fillText(Math.round(rv), pad.left + plotW + 8, y + 4);
+    }
+
+    // Right Axis 2: Load % (0 to 160)
+    const loadMax = 160;
+    ctx.fillStyle = '#10b981';
+    for (let i = 0; i <= 4; i++) {
+        const lv = (loadMax / 4) * i;
+        const y = pad.top + plotH - (i / 4) * plotH;
+        ctx.fillText(Math.round(lv) + '%', pad.left + plotW + 62, y + 4);
+    }
+
+    // X Axis (Time)
+    ctx.fillStyle = '#9ca3af';
+    ctx.textAlign = 'center';
+    const xTicks = 8;
+    for (let i = 0; i <= xTicks; i++) {
+        const tv = viewStart + ((viewEnd - viewStart) / xTicks) * i;
+        const x = pad.left + (i / xTicks) * plotW;
+        ctx.beginPath();
+        ctx.moveTo(x, pad.top);
+        ctx.lineTo(x, pad.top + plotH);
+        ctx.strokeStyle = '#1f2937';
+        ctx.stroke();
+        ctx.fillText(tv.toFixed(1) + 'с', x, pad.top + plotH + 18);
+    }
+
+    // Clip plot area
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pad.left, pad.top, plotW, plotH);
+    ctx.clip();
+
+    SERIES_CONFIG.forEach(s => {
+        if (!s.visible || !parsedData[s.key] || parsedData[s.key].length === 0) return;
+        const pts = parsedData[s.key];
+        ctx.strokeStyle = s.color;
+        ctx.lineWidth = s.group === 'knock' ? 2 : 1.5;
+        ctx.beginPath();
+        let started = false;
+
+        for (let i = 0; i < pts.length; i++) {
+            const p = pts[i];
+            if (p.t < viewStart - 2) continue;
+            if (p.t > viewEnd + 2) break;
+
+            const x = pad.left + ((p.t - viewStart) / (viewEnd - viewStart)) * plotW;
+            let normY = 0;
+            if (s.group === 'knock') normY = (p.v - knockMin) / (knockMax - knockMin);
+            else if (s.group === 'rpm') normY = p.v / dynMaxRpm;
+            else if (s.group === 'load') normY = p.v / loadMax;
+
+            const y = pad.top + plotH - normY * plotH;
+            if (!started) {
+                ctx.moveTo(x, y);
+                started = true;
+            } else {
+                ctx.lineTo(x, y);
+            }
+        }
+        ctx.stroke();
+    });
+
+    ctx.restore();
+}
+
+// Zoom & Pan interactions
+canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    const w = canvas.getBoundingClientRect().width;
+    const padLeft = 55, padRight = 115;
+    const plotW = w - padLeft - padRight;
+    const mouseRatio = Math.max(0, Math.min(1, (e.offsetX - padLeft) / plotW));
+
+    const span = viewEnd - viewStart;
+    const factor = e.deltaY > 0 ? 1.25 : 0.8;
+    let newSpan = Math.max(2, Math.min(tMax - tMin, span * factor));
+
+    const cursorTime = viewStart + span * mouseRatio;
+    viewStart = Math.max(tMin, cursorTime - newSpan * mouseRatio);
+    viewEnd = Math.min(tMax, viewStart + newSpan);
+    if (viewEnd - viewStart < newSpan) viewStart = Math.max(tMin, viewEnd - newSpan);
+
+    drawChart();
+}, { passive: false });
+
+canvas.addEventListener('mousedown', e => {
+    isDragging = true;
+    dragStartX = e.offsetX;
+    dragStartViewStart = viewStart;
+    dragStartViewEnd = viewEnd;
+});
+
+window.addEventListener('mouseup', () => { isDragging = false; });
+
+canvas.addEventListener('mousemove', e => {
+    const w = canvas.getBoundingClientRect().width;
+    const padLeft = 55, padRight = 115;
+    const plotW = w - padLeft - padRight;
+
+    if (isDragging) {
+        const dx = e.offsetX - dragStartX;
+        const span = dragStartViewEnd - dragStartViewStart;
+        const dt = -(dx / plotW) * span;
+        let ns = dragStartViewStart + dt;
+        let ne = dragStartViewEnd + dt;
+        if (ns < tMin) { ns = tMin; ne = tMin + span; }
+        if (ne > tMax) { ne = tMax; ns = tMax - span; }
+        viewStart = ns;
+        viewEnd = ne;
+        drawChart();
+        return;
+    }
+
+    if (e.offsetX < padLeft || e.offsetX > padLeft + plotW) {
+        tooltip.style.display = 'none';
+        return;
+    }
+
+    const hoverT = viewStart + ((e.offsetX - padLeft) / plotW) * (viewEnd - viewStart);
+    let html = `<strong>Время: ${hoverT.toFixed(1)} с</strong><br>`;
+    let hasAny = false;
+
+    SERIES_CONFIG.forEach(s => {
+        if (!s.visible || !parsedData[s.key] || parsedData[s.key].length === 0) return;
+        const pts = parsedData[s.key];
+        let closest = pts[0];
+        let minDiff = Math.abs(pts[0].t - hoverT);
+        for (let i = 1; i < pts.length; i++) {
+            const d = Math.abs(pts[i].t - hoverT);
+            if (d < minDiff) { minDiff = d; closest = pts[i]; }
+            else if (pts[i].t > hoverT) break;
+        }
+        if (minDiff < 3) {
+            html += `<span style="color:${s.color}">●</span> ${s.label}: <b>${closest.v}</b><br>`;
+            hasAny = true;
+        }
+    });
+
+    if (hasAny) {
+        tooltip.innerHTML = html;
+        tooltip.style.display = 'block';
+        const leftPos = e.offsetX + 15 + 190 > w ? e.offsetX - 200 : e.offsetX + 15;
+        tooltip.style.left = leftPos + 'px';
+        tooltip.style.top = Math.min(400, Math.max(10, e.offsetY)) + 'px';
+    } else {
+        tooltip.style.display = 'none';
+    }
+});
+
+canvas.addEventListener('mouseleave', () => { tooltip.style.display = 'none'; });
+</script>
+</body>
+</html>
